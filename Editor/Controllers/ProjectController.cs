@@ -71,7 +71,7 @@ namespace TaskManagement.Editor.Controllers
                 return;
 
             string projectPath = AssetDatabase.GetAssetPath(project);
-            string projectFolderPath = $"{TaskManagementProjectsPath}{project.ProjectName}";
+            string projectFolderPath = GetOwnProjectFolder(projectPath);
 
             foreach (string taskPath in project.Tasks.ToList().Select(AssetDatabase.GetAssetPath)
                          .Where(taskPath => !string.IsNullOrEmpty(taskPath)))
@@ -80,7 +80,7 @@ namespace TaskManagement.Editor.Controllers
             if (!string.IsNullOrEmpty(projectPath))
                 AssetDatabase.DeleteAsset(projectPath);
 
-            if (System.IO.Directory.Exists(projectFolderPath))
+            if (!string.IsNullOrEmpty(projectFolderPath) && System.IO.Directory.Exists(projectFolderPath))
                 AssetDatabase.DeleteAsset(projectFolderPath);
 
             _projects.Remove(project);
@@ -91,6 +91,20 @@ namespace TaskManagement.Editor.Controllers
             AssetDatabase.Refresh();
 
             LoadProjects();
+        }
+        private static string GetOwnProjectFolder(string projectPath)
+        {
+            if (string.IsNullOrEmpty(projectPath))
+                return null;
+
+            string folder = System.IO.Path.GetDirectoryName(projectPath)?.Replace('\\', '/');
+
+            if (string.IsNullOrEmpty(folder))
+                return null;
+
+            string projectsRoot = TaskManagementProjectsPath.TrimEnd('/');
+
+            return folder.StartsWith(projectsRoot + "/") ? folder : null;
         }
         private void CreateNewProject(string projectName)
         {
@@ -127,7 +141,7 @@ namespace TaskManagement.Editor.Controllers
         }
         private bool ProjectExists(string name)
         {
-            if (!_projects.Any(p => p.ProjectName.Equals(name, System.StringComparison.OrdinalIgnoreCase)))
+            if (!_projects.Any(p => string.Equals(p.ProjectName, name, System.StringComparison.OrdinalIgnoreCase)))
                 return false;
 
             EditorUtility.DisplayDialog("Duplicate Project", $"A project named '{name}' already exists.", "OK");
