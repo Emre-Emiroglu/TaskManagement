@@ -1,0 +1,137 @@
+using System.Linq;
+using TaskManagement.Editor.Controllers;
+using TaskManagement.Editor.Data;
+using TaskManagement.Editor.Enums;
+using UnityEditor;
+using UnityEngine;
+
+namespace __NAMESPACE__
+{
+    /// <summary>
+    /// "My Tasks" window: reuses the package's project selector and shows only the tasks of one assignee,
+    /// with quick status buttons.
+    /// </summary>
+    public sealed class __WINDOW__ : EditorWindow
+    {
+        #region Constants
+        private const string AssigneeKey = "__NAMESPACE__.__WINDOW__.Assignee";
+        #endregion
+
+        #region ReadonlyFields
+        private readonly ProjectController _projectController = new();
+        #endregion
+
+        #region Fields
+        private string _assignee;
+        private bool _hideDone = true;
+        private Vector2 _scroll;
+        #endregion
+
+        #region MenuItems
+        [MenuItem("Tools/__MENU__/Tasks/__TITLE__")]
+        private static void ShowWindow()
+        {
+            __WINDOW__ window = GetWindow<__WINDOW__>();
+
+            window.titleContent = new GUIContent("__TITLE__");
+            window.minSize = new Vector2(480, 320);
+
+            window.Show();
+        }
+        #endregion
+
+        #region Core
+        private void OnEnable()
+        {
+            _assignee = EditorPrefs.GetString(AssigneeKey, string.Empty);
+
+            _projectController.LoadProjects();
+        }
+        private void OnFocus() => _projectController.LoadProjects();
+        #endregion
+
+        #region Executes
+        private void OnGUI()
+        {
+            if (_projectController.DrawProjectCreationPrompt())
+                return;
+
+            _projectController.DrawProjectSelector();
+
+            DrawFilter();
+
+            ProjectData project = _projectController.ProjectData;
+
+            if (!project)
+                return;
+
+            var tasks = (project.Tasks ?? new()).Where(task => task)
+                .Where(task => string.IsNullOrEmpty(_assignee) ||
+                               string.Equals(task.Assignee, _assignee, System.StringComparison.OrdinalIgnoreCase))
+                .Where(task => !_hideDone || task.Status != TaskStatus.Done)
+                .OrderByDescending(task => task.Priority)
+                .ToList();
+
+            if (tasks.Count == 0)
+            {
+                EditorGUILayout.HelpBox("Nothing to do.", MessageType.Info);
+
+                return;
+            }
+
+            _scroll = EditorGUILayout.BeginScrollView(_scroll);
+
+            foreach (TaskData task in tasks)
+                DrawTask(task);
+
+            EditorGUILayout.EndScrollView();
+        }
+        private void DrawFilter()
+        {
+            EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
+
+            EditorGUI.BeginChangeCheck();
+
+            _assignee = EditorGUILayout.TextField("Assignee", _assignee);
+
+            if (EditorGUI.EndChangeCheck())
+                EditorPrefs.SetString(AssigneeKey, _assignee);
+
+            _hideDone = GUILayout.Toggle(_hideDone, "Hide done", EditorStyles.toolbarButton, GUILayout.Width(80));
+
+            EditorGUILayout.EndHorizontal();
+        }
+        private static void DrawTask(TaskData task)
+        {
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+
+            EditorGUILayout.LabelField($"[{task.Priority}] {task.Title}", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("Due:", string.IsNullOrEmpty(task.DueDate) ? "-" : task.DueDate);
+
+            EditorGUILayout.BeginHorizontal();
+
+            foreach (TaskStatus status in new[] { TaskStatus.ToDo, TaskStatus.InProgress, TaskStatus.Done })
+            {
+                using (new EditorGUI.DisabledScope(task.Status == status))
+                {
+                    if (!GUILayout.Button(status.ToString(), GUILayout.Width(96)))
+                        continue;
+
+                    Undo.RecordObject(task, "Change Task Status");
+
+                    task.Status = status;
+
+                    TaskStore.Save(task);
+                }
+            }
+
+            if (GUILayout.Button("Select Asset", GUILayout.Width(96)))
+                Selection.activeObject = task;
+
+            EditorGUILayout.EndHorizontal();
+
+            EditorGUILayout.EndVertical();
+        }
+        #endregion
+    }
+}

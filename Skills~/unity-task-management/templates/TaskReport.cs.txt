@@ -1,0 +1,92 @@
+using System.IO;
+using System.Linq;
+using System.Text;
+using TaskManagement.Editor.Data;
+using TaskManagement.Editor.Enums;
+using UnityEditor;
+using UnityEngine;
+
+namespace __NAMESPACE__
+{
+    /// <summary>
+    /// Writes a Markdown report of every TaskManagement project.
+    /// </summary>
+    public static class TaskReport
+    {
+        #region Constants
+        // Outside Assets/, so Unity does not import the report.
+        private const string ReportPath = "__REPORT_PATH__";
+        #endregion
+
+        #region MenuItems
+        [MenuItem("Tools/__MENU__/Tasks/Export Task Report")]
+        private static void Export()
+        {
+            File.WriteAllText(ReportPath, Build(), Encoding.UTF8);
+
+            Debug.Log($"[Tasks] Report written to {Path.GetFullPath(ReportPath)}");
+
+            EditorUtility.RevealInFinder(ReportPath);
+        }
+        #endregion
+
+        #region Executes
+        /// <summary>
+        /// Builds the report text: one section per project, open tasks first (High priority, then earliest due date).
+        /// </summary>
+        public static string Build()
+        {
+            StringBuilder builder = new();
+
+            builder.AppendLine("# Task report").AppendLine();
+
+            foreach (ProjectData project in TaskStore.FindProjects().OrderBy(p => p.ProjectName))
+            {
+                var tasks = (project.Tasks ?? new()).Where(task => task)
+                    .OrderBy(task => task.Status == TaskStatus.Done)
+                    .ThenByDescending(task => task.Priority)
+                    .ThenBy(task => TaskStore.GetRemainingDays(task) ?? int.MaxValue)
+                    .ToList();
+
+                int done = tasks.Count(task => task.Status == TaskStatus.Done);
+
+                builder.AppendLine($"## {project.ProjectName} ({done}/{tasks.Count} done)").AppendLine();
+
+                if (tasks.Count == 0)
+                {
+                    builder.AppendLine("_No tasks._").AppendLine();
+
+                    continue;
+                }
+
+                builder.AppendLine("| Status | Priority | Title | Category | Assignee | Due | Remaining |");
+                builder.AppendLine("|---|---|---|---|---|---|---|");
+
+                foreach (TaskData task in tasks)
+                    builder.AppendLine(
+                        $"| {task.Status} | {task.Priority} | {Escape(task.Title)} | {Escape(task.Category)} | {Escape(task.Assignee)} | {task.DueDate} | {Remaining(task)} |");
+
+                builder.AppendLine();
+            }
+
+            return builder.ToString();
+        }
+        private static string Remaining(TaskData task)
+        {
+            if (task.Status == TaskStatus.Done)
+                return "done";
+
+            int? days = TaskStore.GetRemainingDays(task);
+
+            return days switch
+            {
+                null => string.Empty,
+                > 0 => $"{days} day(s) left",
+                0 => "due today",
+                _ => $"**{-days} day(s) overdue**"
+            };
+        }
+        private static string Escape(string text) => (text ?? string.Empty).Replace("|", "\\|");
+        #endregion
+    }
+}

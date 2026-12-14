@@ -1,0 +1,257 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using TaskManagement.Editor.Controllers;
+using TaskManagement.Editor.Data;
+using TaskManagement.Editor.Enums;
+using TaskManagement.Editor.Utilities;
+using TaskManagement.Editor.Window;
+using UnityEditor;
+using Object = UnityEngine.Object;
+
+namespace __NAMESPACE__
+{
+    /// <summary>
+    /// Finds, creates and changes TaskManagement projects and tasks from Editor code,
+    /// using the same asset layout as the Task Management Editor window.
+    /// </summary>
+    public static class TaskStore
+    {
+        #region Constants
+        public const string DateFormat = "yyyy-MM-dd";
+        private const string WindowMenuPath = "Tools/Task Management Editor";
+        #endregion
+
+        #region StaticReadonlyFields
+        private static readonly char[] InvalidFileNameChars =
+            Path.GetInvalidFileNameChars().Concat(new[] { '/', '\\', ':', '*', '?', '"', '<', '>', '|' })
+                .Distinct().ToArray();
+        #endregion
+
+        #region Projects
+        /// <summary>
+        /// Returns every <see cref="ProjectData"/> asset in the project (the same set the window lists).
+        /// </summary>
+        public static List<ProjectData> FindProjects() =>
+            AssetDatabase.FindAssets("t:ProjectData")
+                .Select(guid => AssetDatabase.LoadAssetAtPath<ProjectData>(AssetDatabase.GUIDToAssetPath(guid)))
+                .Where(project => project)
+                .ToList();
+
+        /// <summary>
+        /// Finds a project by name (case-insensitive, like the window). Returns <c>null</c> if none exists.
+        /// </summary>
+        public static ProjectData FindProject(string projectName) =>
+            FindProjects().FirstOrDefault(project =>
+                string.Equals(project.ProjectName, projectName?.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>
+        /// Returns the project with the given name, creating it under
+        /// Assets/TaskManagement/Projects/{name}/ when it does not exist.
+        /// </summary>
+        public static ProjectData GetOrCreateProject(string projectName)
+        {
+            if (string.IsNullOrWhiteSpace(projectName))
+                throw new ArgumentException("Project name cannot be empty.", nameof(projectName));
+
+            projectName = projectName.Trim();
+
+            if (ToFileName(projectName) != projectName)
+                throw new ArgumentException($"Project name '{projectName}' contains characters that are not allowed in folder names.", nameof(projectName));
+
+            ProjectData existing = FindProject(projectName);
+
+            if (existing)
+            {
+                if (existing.Tasks != null)
+                    return existing;
+
+                existing.Tasks = new List<TaskData>();
+
+                Save(existing);
+
+                return existing;
+            }
+
+            string folder = $"{ProjectController.TaskManagementProjectsPath}{projectName}";
+            string assetPath = $"{folder}/{projectName}.asset";
+
+            ProjectData owner = AssetDatabase.LoadAssetAtPath<ProjectData>(assetPath);
+
+            if (owner)
+                throw new InvalidOperationException(
+                    $"'{assetPath}' belongs to the renamed project '{owner.ProjectName}'. Rename or move it before creating '{projectName}'.");
+
+            ProjectData project = EditorAssetUtility.CreateOrLoadAsset<ProjectData>(folder, projectName);
+
+            project.ProjectName = projectName;
+            project.Tasks = new List<TaskData>();
+
+            Save(project);
+
+            return project;
+        }
+        #endregion
+
+        #region Tasks
+        /// <summary>
+        /// Finds a task of the project by title (case-insensitive, like the window). Returns <c>null</c> if none exists.
+        /// </summary>
+        public static TaskData FindTask(ProjectData project, string title) =>
+            project.Tasks?.FirstOrDefault(task =>
+                task && string.Equals(task.Title, title?.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>
+        /// Creates a task asset in Assets/TaskManagement/Projects/{ProjectName}/Tasks/ and adds it to the project.
+        /// Throws if a task with the same title already exists; never reuses another task's asset file.
+        /// </summary>
+        /// <param name="save">Pass <c>false</c> when adding many tasks and call <see cref="Save"/> once at the end.</param>
+        public static TaskData AddTask(ProjectData project, string title, string description = "",
+            TaskStatus status = TaskStatus.ToDo, TaskPriority priority = TaskPriority.Low, string category = "",
+            string assignee = "", DateTime? dueDate = null, bool save = true)
+        {
+            if (!project)
+                throw new ArgumentNullException(nameof(project));
+
+            if (string.IsNullOrWhiteSpace(title))
+                throw new ArgumentException("Task title cannot be empty.", nameof(title));
+
+            title = title.Trim();
+
+            if (FindTask(project, title))
+                throw new InvalidOperationException($"Project '{project.ProjectName}' already has a task titled '{title}'.");
+
+            project.Tasks ??= new List<TaskData>();
+
+            string folder = $"{ProjectController.TaskManagementProjectsPath}{project.ProjectName}/Tasks";
+            string fileName = ToFileName(title);
+
+            if (AssetDatabase.LoadMainAssetAtPath($"{folder}/{fileName}.asset"))
+                fileName = Path.GetFileNameWithoutExtension(AssetDatabase.GenerateUniqueAssetPath($"{folder}/{fileName}.asset"));
+
+            TaskData task = EditorAssetUtility.CreateOrLoadAsset<TaskData>(folder, fileName);
+
+            task.Title = title;
+            task.Description = description ?? string.Empty;
+            task.Status = status;
+            task.Priority = priority;
+            task.Category = category ?? string.Empty;
+            task.Assignee = assignee ?? string.Empty;
+            task.DueDate = dueDate.HasValue ? ToDueDate(dueDate.Value) : string.Empty;
+
+            project.Tasks.Add(task);
+
+            EditorUtility.SetDirty(task);
+            EditorUtility.SetDirty(project);
+
+            if (save)
+                AssetDatabase.SaveAssets();
+
+            return task;
+        }
+
+        /// <summary>
+        /// Removes the task from the project and deletes its asset.
+        /// </summary>
+        public static void DeleteTask(ProjectData project, TaskData task)
+        {
+            if (!project || !task)
+                return;
+
+            project.Tasks?.Remove(task);
+
+            string path = AssetDatabase.GetAssetPath(task);
+
+            if (!string.IsNullOrEmpty(path))
+                AssetDatabase.DeleteAsset(path);
+
+            Save(project);
+        }
+
+        /// <summary>
+        /// Removes missing (deleted by hand) entries from the project's task list. Returns how many were removed.
+        /// </summary>
+        public static int RemoveMissingTasks(ProjectData project)
+        {
+            if (!project || project.Tasks == null)
+                return 0;
+
+            int removed = project.Tasks.RemoveAll(task => !task);
+
+            if (removed > 0)
+                Save(project);
+
+            return removed;
+        }
+
+        /// <summary>
+        /// Returns the live tasks of every project (missing entries skipped).
+        /// </summary>
+        public static IEnumerable<(ProjectData Project, TaskData Task)> AllTasks() =>
+            FindProjects().SelectMany(project =>
+                (project.Tasks ?? new List<TaskData>()).Where(task => task).Select(task => (project, task)));
+        #endregion
+
+        #region Dates
+        /// <summary>
+        /// Formats a date the way the window writes it (yyyy-MM-dd).
+        /// </summary>
+        public static string ToDueDate(DateTime date) => date.ToString(DateFormat, CultureInfo.InvariantCulture);
+
+        /// <summary>
+        /// Parses <see cref="TaskData.DueDate"/>. Returns <c>false</c> for empty or non yyyy-MM-dd values.
+        /// </summary>
+        public static bool TryGetDueDate(TaskData task, out DateTime dueDate) =>
+            DateTime.TryParseExact(task.DueDate, DateFormat, CultureInfo.InvariantCulture, DateTimeStyles.None,
+                out dueDate);
+
+        /// <summary>
+        /// Days until the due date (negative when overdue), or <c>null</c> without a valid due date.
+        /// </summary>
+        public static int? GetRemainingDays(TaskData task) =>
+            TryGetDueDate(task, out DateTime dueDate) ? (dueDate - DateTime.Now.Date).Days : null;
+
+        /// <summary>
+        /// True for unfinished tasks whose due date is before today.
+        /// </summary>
+        public static bool IsOverdue(TaskData task) => task.Status != TaskStatus.Done && GetRemainingDays(task) < 0;
+        #endregion
+
+        #region Executes
+        /// <summary>
+        /// Marks the assets dirty and saves them to disk.
+        /// </summary>
+        public static void Save(params Object[] assets)
+        {
+            foreach (Object asset in assets.Where(asset => asset))
+                EditorUtility.SetDirty(asset);
+
+            AssetDatabase.SaveAssets();
+        }
+
+        /// <summary>
+        /// Reopens the Task Management Editor so it reloads the project list.
+        /// </summary>
+        public static void RefreshWindow()
+        {
+            if (EditorWindow.HasOpenInstances<TaskManagementEditor>())
+                EditorWindow.GetWindow<TaskManagementEditor>().Close();
+
+            EditorApplication.ExecuteMenuItem(WindowMenuPath);
+        }
+
+        /// <summary>
+        /// Turns a title into a safe asset file name (the title itself is kept unchanged).
+        /// </summary>
+        public static string ToFileName(string text)
+        {
+            string fileName = new string((text ?? string.Empty)
+                .Select(c => InvalidFileNameChars.Contains(c) ? '_' : c).ToArray()).Trim().Trim('.');
+
+            return string.IsNullOrEmpty(fileName) ? "Task" : fileName;
+        }
+        #endregion
+    }
+}

@@ -86,14 +86,16 @@ namespace TaskManagement.Editor.Controllers
             if (!project)
                 return;
 
-            if (project.Tasks.Count == 0)
+            List<TaskData> tasks = project.Tasks?.Where(t => t).ToList() ?? new List<TaskData>();
+
+            if (tasks.Count == 0)
             {
                 EditorGUILayout.HelpBox("📭 No tasks in this project yet.", MessageType.Info);
                 
                 return;
             }
 
-            List<TaskData> sortedTasks = SortTasks(project.Tasks);
+            List<TaskData> sortedTasks = SortTasks(tasks);
             
             scroll = EditorGUILayout.BeginScrollView(scroll);
             
@@ -125,7 +127,8 @@ namespace TaskManagement.Editor.Controllers
                     return;
                 }
 
-                if (projectController.ProjectData.Tasks.Exists(t => t.Title == _newTitle))
+                if (projectController.ProjectData.Tasks.Exists(t =>
+                        t && string.Equals(t.Title, _newTitle, StringComparison.OrdinalIgnoreCase)))
                 {
                     EditorUtility.DisplayDialog("Duplicate Task", "A task with this title already exists.", "OK");
                     
@@ -244,6 +247,7 @@ namespace TaskManagement.Editor.Controllers
 
             project.Tasks.Add(task);
             
+            EditorUtility.SetDirty(task);
             EditorUtility.SetDirty(project);
             
             AssetDatabase.SaveAssets();

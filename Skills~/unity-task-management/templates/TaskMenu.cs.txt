@@ -1,0 +1,75 @@
+using System;
+using System.Linq;
+using TaskManagement.Editor.Data;
+using TaskManagement.Editor.Enums;
+using UnityEditor;
+using UnityEngine;
+
+namespace __NAMESPACE__
+{
+    /// <summary>
+    /// Menu commands for the __PROJECT__ task board.
+    /// </summary>
+    public static class __PROJECT_ID__TaskMenu
+    {
+        #region Constants
+        private const string ProjectName = "__PROJECT__";
+        private const string MenuRoot = "Tools/__MENU__/Tasks/";
+        #endregion
+
+        #region MenuItems
+        [MenuItem(MenuRoot + "Open Task Manager", priority = 0)]
+        private static void OpenTaskManager() => EditorApplication.ExecuteMenuItem("Tools/Task Management Editor");
+
+        [MenuItem(MenuRoot + "Seed __PROJECT__ Backlog", priority = 20)]
+        private static void SeedBacklog()
+        {
+            ProjectData project = TaskStore.GetOrCreateProject(ProjectName);
+
+            DateTime today = DateTime.Today;
+
+            int added = 0;
+
+            // TODO: replace with the real backlog: title, priority, category, due in days.
+            foreach ((string title, TaskPriority priority, string category, int dueInDays) in new[]
+                     {
+                         ("First task", TaskPriority.High, "General", 3),
+                         ("Second task", TaskPriority.Normal, "General", 7)
+                     })
+            {
+                if (TaskStore.FindTask(project, title))
+                    continue;
+
+                TaskStore.AddTask(project, title, priority: priority, category: category,
+                    dueDate: today.AddDays(dueInDays), save: false);
+
+                added++;
+            }
+
+            TaskStore.Save(project);
+            TaskStore.RefreshWindow();
+
+            Debug.Log($"[Tasks] {added} task(s) added to '{ProjectName}'.");
+        }
+
+        [MenuItem(MenuRoot + "Log Overdue Tasks", priority = 40)]
+        private static void LogOverdueTasks()
+        {
+            var overdue = TaskStore.AllTasks().Where(entry => TaskStore.IsOverdue(entry.Task)).ToList();
+
+            foreach ((ProjectData project, TaskData task) in overdue)
+                Debug.LogWarning($"[Tasks] {project.ProjectName}: '{task.Title}' ({task.Assignee}) was due {task.DueDate}.", task);
+
+            Debug.Log($"[Tasks] {overdue.Count} overdue task(s).");
+        }
+
+        [MenuItem(MenuRoot + "Remove Missing Task References", priority = 41)]
+        private static void RemoveMissingTasks()
+        {
+            int removed = TaskStore.FindProjects().Sum(TaskStore.RemoveMissingTasks);
+
+            Debug.Log($"[Tasks] Removed {removed} missing task reference(s).");
+        }
+        #endregion
+    }
+}
